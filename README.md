@@ -29,7 +29,7 @@ diagnostic that names the faces involved, never silently unfolded wrong.
 
 ## Status
 
-**0.2.0, the first release** ([PyPI](https://pypi.org/project/flatmat/)). The package works end to end for planes and
+**0.2.1** (bend sequencing about twice as fast; first release 0.2.0) ([PyPI](https://pypi.org/project/flatmat/)). The package works end to end for planes and
 cylindrical bends, joggles (with a shop's joggle table), embosses, extruded holes,
 louvres, bridges and lances.
 Tested on (latest results, part by part: [`docs/test-results.md`](https://github.com/jeanole/flatmat/blob/main/docs/test-results.md)):
