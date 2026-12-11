@@ -106,6 +106,7 @@ class _Sim:
     points: dict[int, np.ndarray] = field(default_factory=dict)
     memo: dict = field(default_factory=dict)
     punch_cache: dict = field(default_factory=dict)
+    die_sections: tuple[Polygon, Polygon] | None = None  # (block, beam) at z = 0, built once
 
     def punch(self, r_in: float) -> tuple[Polygon, Polygon]:
         rp = min(self.tooling.punch.tip_radius, r_in)
@@ -169,19 +170,25 @@ class _Sim:
         die, beam = self._die(phi, r_in, m.t)
         rad = max(m.t / 2 - self.clearance, 1e-3)
         checks = (("punch", punch, px), ("die", die, dx), ("clamp", clamp, everywhere), ("beam", beam, everywhere))
+        bounds = [poly.bounds for _, poly, _ in checks]  # (ymin, zmin, ymax, zmax)
         for r, Tr in T.items():
             A = M @ Tr
             pts = self.points[r] @ A[:3, :2].T + A[:3, 3]
-            lo3, hi3 = pts.min(axis=0) - rad, pts.max(axis=0) + rad
-            for tool, poly, (lo, hi) in checks:
-                b = poly.bounds  # (ymin, zmin, ymax, zmax)
+            lo_p, hi_p = pts.min(axis=0), pts.max(axis=0)
+            lo3, hi3 = lo_p - rad, hi_p + rad
+            # one section (and one buffer) per x window: the clamp and the beam share theirs,
+            # and so do the punch and the die when both are as long as the bend
+            seen: dict[tuple[float, float], tuple | None] = {}
+            for (tool, poly, (lo, hi)), b in zip(checks, bounds, strict=True):
                 if hi3[0] < lo or lo3[0] > hi or hi3[1] < b[0] or lo3[1] > b[2] or hi3[2] < b[1] or lo3[2] > b[3]:
                     continue
-                img = _section(self.exteriors[r], A, lo, hi)
-                if img is None:
+                if (lo, hi) not in seen:
+                    img = _section(self.exteriors[r], A, lo, hi, whole=lo <= lo_p[0] and hi_p[0] <= hi)
+                    seen[lo, hi] = None if img is None else (img[0].buffer(rad, quad_segs=4), img[1])
+                hit = seen[lo, hi]
+                if hit is None:
                     continue
-                geom, flat = img
-                g = geom.buffer(rad, quad_segs=4)
+                g, flat = hit
                 if g.intersects(poly):
                     c = flat.representative_point()
                     return tool, (round(c.x, 3), round(c.y, 3))
@@ -196,16 +203,23 @@ class _Sim:
         ro = r_in + t  # outside radius, centre at (0, r_in)
         # the leg's outside line is tangent to the shoulder circle (sy, top + sz)
         top = r_in + (sy * math.sin(half) - ro - rs) / math.cos(half) - sz if half < math.pi / 2 - 1e-6 else -_BIG
-        block, beam = die.sections()
+        if self.die_sections is None:
+            self.die_sections = die.sections()
+        block, beam = self.die_sections
         return shapely.affinity.translate(block, 0.0, top), shapely.affinity.translate(beam, 0.0, top)
 
 
-def _section(poly: Polygon, A: np.ndarray, lo: float, hi: float):
-    """The part of a flat region within machine x in [lo, hi], seen along x -> (yz geometry, flat piece)."""
+def _section(poly: Polygon, A: np.ndarray, lo: float, hi: float, *, whole: bool = False):
+    """The part of a flat region within machine x in [lo, hi], seen along x -> (yz geometry, flat piece).
+
+    ``whole``: the caller knows the region lies within [lo, hi]; no cut is needed.
+    """
     g = A[0, :2]
     c0 = A[0, 3]
     ng = math.hypot(g[0], g[1])
-    if ng < 1e-12:
+    if whole:
+        piece = poly
+    elif ng < 1e-12:
         if not lo - 1e-9 <= c0 <= hi + 1e-9:
             return None
         piece = poly
