@@ -8,11 +8,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from OCP.BOPTools import BOPTools_AlgoTools3D
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve2d
 from OCP.BRepLProp import BRepLProp_SLProps
-from OCP.gp import gp_Pnt2d, gp_Vec
-from OCP.IntTools import IntTools_FClass2d
+from OCP.gp import gp_Pnt, gp_Pnt2d, gp_Vec
+from OCP.IntTools import IntTools_Context, IntTools_FClass2d
 from OCP.TopAbs import TopAbs_IN, TopAbs_REVERSED, TopAbs_VERTEX
 from OCP.TopExp import TopExp_Explorer
 
@@ -145,11 +146,15 @@ def edge_vertices(e) -> list:
 
 
 def inner_uv(f: Face) -> tuple[float, float] | None:
-    """A (u, v) inside the face, from a coarse grid over its UV box; None if none is."""
+    """A (u, v) inside the face: from a coarse grid over its UV box or, where the face is too
+    narrow for the grid (a frame, a thin L), from OCCT's hatcher; None if neither finds one."""
     u0, u1, v0, v1 = f.uv
     for su in (0.5, 0.25, 0.75, 0.1, 0.9):
         for sv in (0.5, 0.25, 0.75, 0.1, 0.9):
             u, v = u0 + su * (u1 - u0), v0 + sv * (v1 - v0)
             if f.inside(u, v):
                 return u, v
+    p, uv = gp_Pnt(), gp_Pnt2d()
+    if BOPTools_AlgoTools3D.PointInFace_s(f.shape, p, uv, IntTools_Context()) == 0 and f.inside(uv.X(), uv.Y()):
+        return uv.X(), uv.Y()
     return None

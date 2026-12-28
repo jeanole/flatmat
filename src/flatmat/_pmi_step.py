@@ -194,15 +194,20 @@ def _label(s) -> str:
 def _numbering(model, entities: Sequence[Any]):
     """The entity number of an entity the model holds, 0 when not found.
 
-    ``model.Number`` when the binding finds the entity. OCP 8.0.1.1 finds none (``Contains``
-    is False for every entity of a model read from a file), so the number comes from the
-    enumeration: ``entities`` holds every wrapper of the model, and pybind hands out the one
-    wrapper it holds for an entity."""
+    From the enumeration: ``entities`` holds every wrapper of the model, and pybind hands
+    out the one wrapper it holds for an entity. ``model.Number`` is only the fallback: with
+    OCP 8.0.1.1 it finds no entity of a model read from a file (it returns 0), and with OCP
+    8.0.1.2 it raises RuntimeError for every one."""
     by_wrapper = {id(e): i for i, e in enumerate(entities, 1)}
 
     def number(e) -> int:
-        n = model.Number(e)
-        return n if n else by_wrapper.get(id(e), 0)
+        n = by_wrapper.get(id(e))
+        if n is not None:
+            return n
+        try:
+            return model.Number(e)
+        except RuntimeError:
+            return 0
 
     return number
 

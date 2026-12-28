@@ -97,9 +97,7 @@ _DETAILS: dict[str, Callable[[Feature], str]] = {
     "countersink": _hole_details,
     "counterbore": _hole_details,
     "emboss": lambda f: f": height {f.height:g}",
-    "extruded_hole": lambda f: (
-        f": bore Ø{f.outer_diameter:g}, height {f.height:g}, pre-hole Ø{f.through_diameter:.3f}"
-    ),
+    "extruded_hole": lambda f: f": bore Ø{f.outer_diameter:g}, height {f.height:g}, pre-hole Ø{f.through_diameter:.3f}",
     "louvre": _oriented_details,
     "bridge": _oriented_details,
     "lance": _oriented_details,
@@ -110,13 +108,23 @@ _DETAILS: dict[str, Callable[[Feature], str]] = {
 def main(argv: list[str] | None = None) -> int:
     a = _parser().parse_args(argv)
     try:
-        sheet = recognize(load_step(a.step, heal=a.heal), solid=a.solid, thickness=a.thickness, engrave=a.engrave,
+        model = load_step(a.step, heal=a.heal)
+        if a.solid is not None and not 0 <= a.solid < len(model.solids):
+            print(f"flatmat: no solid {a.solid}; the file has {len(model.solids)}, counted from 0", file=sys.stderr)
+            return 2
+        sheet = recognize(model, solid=a.solid, thickness=a.thickness, engrave=a.engrave,
                           joggle_max_offset=a.joggle_max_offset)  # fmt: skip
-        jt = JoggleTable.load(a.joggle_table, thickness=sheet.thickness) if a.joggle_table else None
+        jt = None
+        if a.joggle_table:
+            try:
+                jt = JoggleTable.load(a.joggle_table, thickness=sheet.thickness)
+            except (OSError, ValueError, IndexError) as e:
+                print(f"flatmat: bad joggle table: {e}", file=sys.stderr)
+                return 2
         pat = unfold(sheet, k=KDin6935() if a.din else a.k_factor, sharp_radius=a.sharp_radius, pre_hole=a.pre_hole,
                      joggle=jt)  # fmt: skip
-    except (OSError, ValueError, IndexError) as e:
-        print(f"flatmat: bad joggle table: {e}", file=sys.stderr)
+    except ValueError as e:  # a K-factor outside [0, 1]
+        print(f"flatmat: {e}", file=sys.stderr)
         return 2
     except FlatmatError as e:
         print(json.dumps(e.diagnostic.to_dict()), file=sys.stderr)
@@ -145,9 +153,17 @@ def main(argv: list[str] | None = None) -> int:
         if a.sequence == "search":
             seq = True
         elif a.sequence:
-            seq = [int(x) for x in a.sequence.split(",")]
-        report = check(pat, material=a.material, die_v=a.die_v, tooling=tooling, sequence=seq,
-                       rolling_direction_deg=a.rolling_direction, machine_max_force_kn=a.max_force)  # fmt: skip
+            try:
+                seq = [int(x) for x in a.sequence.split(",")]
+            except ValueError:
+                print(f"flatmat: bad bend order {a.sequence!r}: bend ids, e.g. 3,1,2", file=sys.stderr)
+                return 2
+        try:
+            report = check(pat, material=a.material, die_v=a.die_v, tooling=tooling, sequence=seq,
+                           rolling_direction_deg=a.rolling_direction, machine_max_force_kn=a.max_force)  # fmt: skip
+        except ValueError as e:  # an order that names a bend the part does not have
+            print(f"flatmat: {e}", file=sys.stderr)
+            return 2
         tools = f", {tooling.punch.name} / {tooling.die.name}" if tooling else ""
         print(f"  check ({report.material.name}, V={report.die_v:g}{tools}): "
               f"{len(report.problems)} problems, {len(report.findings) - len(report.problems)} notes")  # fmt: skip
@@ -164,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
             if plan.unchecked:
                 ids = ", ".join(map(str, plan.unchecked))
                 print(f"  not simulated: bends {ids} (hems, joggles and lances, made with their own tools;"
-                      " or not separable)")  # fmt: skip
+                      " not separable, or left out of the order)")  # fmt: skip
     if a.dxf:
         write_dxf(pat, a.dxf, labels=None if a.labels == "none" else a.labels, dfm=report)
     if a.table:

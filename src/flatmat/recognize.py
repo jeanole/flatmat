@@ -13,6 +13,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, cast
 
+import numpy as np
 from OCP.BRep import BRep_Builder, BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
@@ -256,6 +257,9 @@ def _mode(cands: list[tuple[float, float]], tol: Tolerances) -> tuple[float, flo
     return t0, max(0.01, tol.thickness_rel * t0)
 
 
+_UV_MARGIN = 1e-3  # mm: a UV box only sifts, the face classifier decides
+
+
 def _plane_partners(faces: list[Face], tol: Tolerances) -> dict[int, tuple[float, int]]:
     """For every plane, the opposite plane: plane -> (distance, partner).
 
@@ -271,23 +275,36 @@ def _plane_partners(faces: list[Face], tol: Tolerances) -> dict[int, tuple[float
     for group in buckets.values():
         if len(group) < 2:
             continue
+        # A perforated sheet has thousands of hole walls in one bucket, so the pairs are
+        # sifted with arrays: only planes behind f whose UV box holds the foot are left for
+        # the (slow) face classifier, nearest first.
+        pos = [g.ad.Plane().Position() for g in group]
+        origin = np.array([p.Location().Coord() for p in pos])
+        xdir = np.array([p.XDirection().Coord() for p in pos])
+        ydir = np.array([p.YDirection().Coord() for p in pos])
+        normal = np.array([g.normal.Normalized().Coord() for g in group])
+        u0, u1, v0, v1 = np.array([g.uv for g in group]).T
         for f in group:
             p = _inner_point(f)
             if p is None:
                 continue
             nf = f.normal.Normalized()
-            best = None
-            for g in group:
-                if g is f or g.normal.Angle(f.normal) < math.pi - 1e-3:
+            n = np.array(nf.Coord())
+            to_p = np.array(p.Coord()) - origin
+            dist = to_p @ n  # > 0: the plane lies behind f
+            to_foot = to_p - dist[:, None] * n
+            u, v = (to_foot * xdir).sum(axis=1), (to_foot * ydir).sum(axis=1)
+            near = (normal @ n < 0) & (dist > 0.5 * tol.linear)
+            near &= (u >= u0 - _UV_MARGIN) & (u <= u1 + _UV_MARGIN) & (v >= v0 - _UV_MARGIN) & (v <= v1 + _UV_MARGIN)
+            idx = np.flatnonzero(near)
+            for i in idx[np.argsort(dist[idx], kind="stable")]:
+                g = group[i]
+                d = gp_Vec(g.ad.Plane().Location(), p).Dot(nf)
+                if d <= tol.linear or g.normal.Angle(f.normal) < math.pi - 1e-3:
                     continue
-                d = gp_Vec(g.ad.Plane().Location(), p).Dot(nf)  # > 0: g lies behind f
-                if d <= tol.linear or (best is not None and d >= best[0]):
-                    continue
-                foot = gp_Pnt(p.XYZ() - nf.XYZ() * d)
-                if g.inside(*_plane_uv(g, foot)):
-                    best = (d, g.idx)
-            if best is not None:
-                found[f.idx] = best
+                if g.inside(*_plane_uv(g, gp_Pnt(p.XYZ() - nf.XYZ() * d))):
+                    found[f.idx] = (d, g.idx)
+                    break
     return found
 
 
@@ -383,6 +400,10 @@ def _sharp_bend_edges(faces, edges, partners, g: _Graph, t, tol) -> dict[int, tu
     Edge E between planes f, h is a sharp bend if both have partners at distance t and
     the partners meet either at a sharp edge (sharp on both sides) or through a
     cylinder of radius ~t (sharp inside, round outside).
+
+    A flange's face touches one skin only. The side of a tab as wide as the sheet is
+    thick has a partner at distance t too (the tab's other side), but touches both skins:
+    where a face meets the other one's partner, the edge is no bend.
     """
     out = {}
     for ei, (e, fi) in enumerate(edges):
@@ -396,6 +417,8 @@ def _sharp_bend_edges(faces, edges, partners, g: _Graph, t, tol) -> dict[int, tu
             continue
         pa, pb = partners[a], partners[b]
         if pa in (a, b) or pb in (a, b) or pa == pb:
+            continue
+        if pa in g.nb_all[b] or pb in g.nb_all[a]:
             continue
         ok = pb in g.nb_all[pa]  # sharp on both sides
         if not ok:  # sharp inside, round (R ~ t) outside
@@ -1028,6 +1051,24 @@ def _rim_diameter(rim: list[int], edges) -> float:
 # ------------------------------------------------------------------------------ bends and flanges
 
 
+def _group_key(groups, key: tuple) -> tuple:
+    """``key``, or the key already in ``groups`` that differs from it by rounding only.
+
+    Keys are rounded numbers, so two segments of one bend whose axes differ in the last bit
+    get neighbouring keys when a coordinate lies on a rounding boundary (1.5875 mm, 1/16
+    inch). One rounding step apart is the same bend.
+    """
+    if key in groups:
+        return key
+    steps = (1e-4,) * 3 + (1e-3,) * (len(key) - 6) + (1e-2,)  # direction; foot and radius; angle in degrees
+    for other in groups:
+        if other[0] != key[0] or other[-1] != key[-1]:
+            continue
+        if all(abs(a - b) <= 1.01 * s for a, b, s in zip(key[1:-1], other[1:-1], steps, strict=True)):
+            return other
+    return key
+
+
 def _bend_groups(faces: list[Face], edges, skin_a: set[int], sharp, vmap, t: float, tol: Tolerances):
     """The bend faces and sharp bend edges of the reference skin, grouped into bends.
 
@@ -1050,7 +1091,7 @@ def _bend_groups(faces: list[Face], edges, skin_a: set[int], sharp, vmap, t: flo
         ang = u1 - u0
         if math.degrees(ang) >= 359.9:
             raise refuse(Code.BEND_TOO_LARGE, f"bend of {math.degrees(ang):.1f}°", faces=(i,))
-        key = ("cyl", *_axis_key(f), round(r_in, 3), round(math.degrees(ang), 2), concave)
+        key = _group_key(groups, ("cyl", *_axis_key(f), round(r_in, 3), round(math.degrees(ang), 2), concave))
         groups[key].append(BendFace(i, 0, r_in, concave, ang))
 
     for ei, (a, b) in sharp.items():
@@ -1063,7 +1104,7 @@ def _bend_groups(faces: list[Face], edges, skin_a: set[int], sharp, vmap, t: flo
         concave = _concave(e, fa, fb, max(1e-3, 1e-3 * t))
         vs = edge_vertices(e)
         se = SharpEdge(ei, (a, b), ang, concave, p0.Distance(p1), (vmap.FindIndex(vs[0]), vmap.FindIndex(vs[-1])))
-        key = ("sharp", *_line_key(p0, gp_Vec(p0, p1)), round(math.degrees(ang), 2), concave)
+        key = _group_key(groups, ("sharp", *_line_key(p0, gp_Vec(p0, p1)), round(math.degrees(ang), 2), concave))
         groups[key].append(se)
 
     def first(members) -> tuple[int, int]:  # bends are numbered by their first face, sharp ones after
