@@ -22,9 +22,9 @@ No expected value comes from a commercial CAD product. The pictures show each pa
 flatmat's flat pattern (bend lines: up red, down blue, joggle orange); they are drawn by
 `python tests/render_parts.py`, not by the test run.
 
-**32 / 32 parts pass**; sources: 9 solidcraft reference parts, 23 hand-worked parts. All tests: 723 passed, 0 failed, 2 skipped.
+**32 / 32 parts pass**; sources: 9 solidcraft reference parts, 23 hand-worked parts. All tests: 743 passed, 0 failed, 2 skipped.
 
-Run 2026-11-23 16:22 UTC, commit `350061a53e`, Python 3.13.18, OCP 8.0.1.1, Linux x86_64.
+Run 2026-12-28 12:47 UTC, commit `f1eea255b3`, Python 3.13.18, OCP 8.0.1.2, Linux x86_64.
 
 ## SolidCraft reference parts
 
@@ -99,6 +99,7 @@ Files: [`tests/data/handworked`](../tests/data/handworked/README.md); tests: `te
 | `test_pmi_read.py` | 51 | 0 | 0 |
 | `test_property.py` | 1 | 0 | 0 |
 | `test_refusals.py` | 5 | 0 | 0 |
+| `test_regressions.py` | 20 | 0 | 0 |
 | `test_sequence.py` | 8 | 0 | 0 |
 | `test_sharp.py` | 19 | 0 | 0 |
 | `test_spline.py` | 8 | 0 | 0 |
