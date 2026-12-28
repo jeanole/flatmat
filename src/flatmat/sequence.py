@@ -261,6 +261,10 @@ def plan_bends(
     ``tooling`` defaults to :meth:`Tooling.default` for the sheet's thickness. Each bend
     is swept in ``step_deg`` steps; ``clearance`` (default 2 % of t, at least 0.02 mm)
     is how close a flange may come to a tool.
+
+    A given ``order`` may leave bends out (they are ``unchecked``) and may name hems, joggles
+    and lances (made first anyway); a bend the part does not have, or one named twice, is a
+    ``ValueError``.
     """
     t = pattern.thickness
     tooling = tooling or Tooling.default(t)
@@ -286,7 +290,15 @@ def plan_bends(
         return tuple(out)
 
     if order is not None:
+        unknown = sorted(set(order) - set(bends))
+        if unknown:
+            raise ValueError(
+                f"no bend {', '.join(map(str, unknown))}; the part has {', '.join(map(str, sorted(bends)))}"
+            )
+        if len(set(order)) != len(order):
+            raise ValueError("a bend is named twice in the order")
         seq = [b for b in order if b in ids]
+        unchecked = tuple(sorted(set(bends) - set(seq)))
         cols, turned = [], {}
         for i, b in enumerate(seq):
             c, tn = sim.attempt(b, frozenset(seq[:i]) | hems)

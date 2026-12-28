@@ -357,9 +357,12 @@ def _bend_rules(
         need = max(rules.min_flange_v * v, rules.min_flange_t * t + b.r_in)
         legs: list[list[float]] = [[], []]
         worst: list[tuple[float, tuple]] = [(math.inf, (0, 0)), (math.inf, (0, 0))]
+        n0 = perp(unit(bls[0].p0, bls[0].p1)[0])
         for bl in bls:
             u, length = unit(bl.p0, bl.p1)
             n = perp(u)
+            if dot(n, n0) < 0:  # a segment drawn the other way: keep each flange on its own side
+                n = (-n[0], -n[1])
             for k in range(11):
                 s = 0.05 + 0.9 * k / 10
                 p = (bl.p0[0] + s * length * u[0], bl.p0[1] + s * length * u[1])
